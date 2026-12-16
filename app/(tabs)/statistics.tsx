@@ -22,7 +22,11 @@ import {
   calculateWeeklyStatistics,
 } from '../../services/statistics.service';
 import { DateRangeFilter } from '../../types';
-import { formatDuration, getDateRangeForPreset } from '../../utils/date';
+import {
+  formatDuration,
+  getDateRangeForPreset,
+  toDateStringInTimezone,
+} from '../../utils/date';
 
 const PRESETS: Array<{
   key: DateRangeFilter['preset'];
@@ -41,17 +45,28 @@ export default function StatisticsScreen() {
   const { records, holidays, settings } = useAttendance();
   const { colors } = useTheme();
 
+  const todayStr = toDateStringInTimezone(new Date(), settings.timezone);
+  const currentYear = new Date().getFullYear();
+
   const [preset, setPreset] = useState<DateRangeFilter['preset']>('this_month');
-  const [customStart, setCustomStart] = useState('2026-01-01');
-  const [customEnd, setCustomEnd] = useState('2026-12-31');
-  const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
+  const [customStart, setCustomStart] = useState(`${currentYear}-01-01`);
+  const [customEnd, setCustomEnd] = useState(todayStr);
+  const [selectedYear, setSelectedYear] = useState(currentYear);
+
+  const isCustomValid =
+    /^\d{4}-\d{2}-\d{2}$/.test(customStart) &&
+    /^\d{4}-\d{2}-\d{2}$/.test(customEnd) &&
+    customStart <= customEnd;
 
   const dateRange = useMemo(() => {
     if (preset === 'custom') {
-      return { preset, startDate: customStart, endDate: customEnd };
+      if (isCustomValid) {
+        return { preset, startDate: customStart, endDate: customEnd };
+      }
+      return getDateRangeForPreset('this_month', settings.timezone);
     }
     return getDateRangeForPreset(preset, settings.timezone);
-  }, [preset, customStart, customEnd, settings.timezone]);
+  }, [preset, customStart, customEnd, isCustomValid, settings.timezone]);
 
   const overall = useMemo(
     () =>

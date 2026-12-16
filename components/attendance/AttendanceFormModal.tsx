@@ -12,7 +12,10 @@ import { X } from 'lucide-react-native';
 import { STATUS_LABELS } from '../../constants/theme';
 import { useTheme } from '../../context/ThemeContext';
 import { AttendanceRecord, AttendanceStatus } from '../../types';
-import { toDateStringInTimezone } from '../../utils/date';
+import {
+  toDateStringInTimezone,
+  zonedDateTimeToUtcIso,
+} from '../../utils/date';
 
 interface AttendanceFormModalProps {
   visible: boolean;
@@ -54,16 +57,12 @@ function isoToLocalHHMM(iso: string | null | undefined, timezone: string): strin
   }
 }
 
-function combineDateAndHHMM(dateStr: string, hhmm: string): string | null {
-  const trimmed = hhmm.trim();
-  if (!trimmed) return null;
-  if (!/^\d{2}:\d{2}$/.test(trimmed)) return null;
-  // Interpret as local time on that date and convert to ISO UTC
-  const [y, m, d] = dateStr.split('-').map(Number);
-  const [hh, mm] = trimmed.split(':').map(Number);
-  if (!y || !m || !d || hh > 23 || mm > 59) return null;
-  const dt = new Date(y, m - 1, d, hh, mm, 0, 0);
-  return dt.toISOString();
+function combineDateAndHHMM(
+  dateStr: string,
+  hhmm: string,
+  timezone: string
+): string | null {
+  return zonedDateTimeToUtcIso(dateStr, hhmm, timezone);
 }
 
 export function AttendanceFormModal({
@@ -116,8 +115,8 @@ export function AttendanceFormModal({
       return;
     }
 
-    const checkInIso = combineDateAndHHMM(date.trim(), checkInTime);
-    const checkOutIso = combineDateAndHHMM(date.trim(), checkOutTime);
+    const checkInIso = combineDateAndHHMM(date.trim(), checkInTime, timezone);
+    const checkOutIso = combineDateAndHHMM(date.trim(), checkOutTime, timezone);
 
     if (
       checkInIso &&

@@ -72,6 +72,7 @@ export async function getDatabase(): Promise<SQLite.SQLiteDatabase> {
 
       CREATE TABLE IF NOT EXISTS sync_queue (
         id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL DEFAULT '',
         entity_type TEXT NOT NULL,
         entity_id TEXT NOT NULL,
         operation TEXT NOT NULL,
@@ -81,6 +82,9 @@ export async function getDatabase(): Promise<SQLite.SQLiteDatabase> {
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
+
+      CREATE INDEX IF NOT EXISTS idx_sync_queue_user
+        ON sync_queue (user_id, created_at ASC);
 
       CREATE TABLE IF NOT EXISTS app_settings (
         key TEXT PRIMARY KEY,

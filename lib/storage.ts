@@ -66,7 +66,8 @@ export const secureStorageAdapter = {
         await SecureStore.setItemAsync(`${key}_chunk_${i}`, slice);
       }
     } catch (error) {
-      console.warn('SecureStore setItem failed:', error);
+      console.error('SecureStore setItem failed:', error);
+      throw error;
     }
   },
 
@@ -94,8 +95,9 @@ export const secureStorageAdapter = {
         await SecureStore.deleteItemAsync(`${key}_chunks`);
       }
       await SecureStore.deleteItemAsync(key);
-    } catch {
-      // Ignore
+    } catch (error) {
+      console.error('SecureStore removeItem failed:', error);
+      throw error;
     }
   },
 };

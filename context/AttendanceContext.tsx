@@ -121,8 +121,8 @@ export function AttendanceProvider({
       const [recs, hols, pending, failed] = await Promise.all([
         getAttendanceRecords(user.id),
         getHolidays(user.id),
-        getPendingSyncCount(),
-        getFailedSyncCount(),
+        getPendingSyncCount(user.id),
+        getFailedSyncCount(user.id),
       ]);
       setRecords(recs);
       setHolidays(hols);

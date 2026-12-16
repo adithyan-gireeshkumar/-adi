@@ -96,4 +96,33 @@ describe('Statistics Service', () => {
     expect(monday?.totalRecordedDays).toBe(2);
     expect(monday?.attendancePercentage).toBe(50);
   });
+
+  it('counts holidays without attendance records even when no startDate is supplied', () => {
+    const records: AttendanceRecord[] = [makeRecord('2026-01-05', 'present')];
+    const holidays = [
+      {
+        id: 'h-1',
+        user_id: 'user-1',
+        holiday_date: '2026-01-26',
+        title: 'Republic Day',
+        created_at: '2026-01-01T00:00:00.000Z',
+      },
+    ];
+    const stats = calculateOverallStatistics(records, holidays, settings);
+    expect(stats.totalHolidays).toBe(1);
+    expect(stats.totalPresentDays).toBe(1);
+  });
+
+  it('aggregates multiple sessions on the same day using status priority', () => {
+    const s1 = makeRecord('2026-01-05', 'absent', 9, 9);
+    const s2 = {
+      ...makeRecord('2026-01-05', 'half_day', 13, 17),
+      id: 'id-2026-01-05-2',
+      session_number: 2,
+    };
+    const stats = calculateOverallStatistics([s1, s2], [], settings);
+    expect(stats.totalRecordedDays).toBe(1);
+    expect(stats.totalHalfDays).toBe(1);
+    expect(stats.totalAbsentDays).toBe(0);
+  });
 });

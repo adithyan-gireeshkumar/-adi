@@ -138,26 +138,28 @@ export async function checkIn(
     sync_error: null,
   };
 
-  await db.runAsync(
-    `INSERT INTO attendance (
-      id, user_id, attendance_date, session_number, check_in, check_out,
-      status, notes, is_manual, created_at, updated_at, sync_status, sync_error, deleted_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'pending', NULL, NULL)`,
-    [
-      record.id,
-      record.user_id,
-      record.attendance_date,
-      record.session_number,
-      record.check_in,
-      record.check_out,
-      record.status,
-      record.notes,
-      record.created_at,
-      record.updated_at,
-    ]
-  );
+  await db.withTransactionAsync(async () => {
+    await db.runAsync(
+      `INSERT INTO attendance (
+        id, user_id, attendance_date, session_number, check_in, check_out,
+        status, notes, is_manual, created_at, updated_at, sync_status, sync_error, deleted_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'pending', NULL, NULL)`,
+      [
+        record.id,
+        record.user_id,
+        record.attendance_date,
+        record.session_number,
+        record.check_in,
+        record.check_out,
+        record.status,
+        record.notes,
+        record.created_at,
+        record.updated_at,
+      ]
+    );
 
-  await enqueueSyncItem('attendance', record.id, 'upsert', record);
+    await enqueueSyncItem(userId, 'attendance', record.id, 'upsert', record, db);
+  });
   synchronizeAll(userId).catch(() => {});
 
   return { record, error: null };
@@ -198,14 +200,23 @@ export async function checkOut(
   };
 
   const db = await getDatabase();
-  await db.runAsync(
-    `UPDATE attendance
-     SET check_out = ?, updated_at = ?, sync_status = 'pending', sync_error = NULL
-     WHERE id = ? AND user_id = ?`,
-    [updatedRecord.check_out, updatedRecord.updated_at, updatedRecord.id, userId]
-  );
+  await db.withTransactionAsync(async () => {
+    await db.runAsync(
+      `UPDATE attendance
+       SET check_out = ?, updated_at = ?, sync_status = 'pending', sync_error = NULL
+       WHERE id = ? AND user_id = ?`,
+      [updatedRecord.check_out, updatedRecord.updated_at, updatedRecord.id, userId]
+    );
 
-  await enqueueSyncItem('attendance', updatedRecord.id, 'upsert', updatedRecord);
+    await enqueueSyncItem(
+      userId,
+      'attendance',
+      updatedRecord.id,
+      'upsert',
+      updatedRecord,
+      db
+    );
+  });
   synchronizeAll(userId).catch(() => {});
 
   return { record: updatedRecord, error: null };
@@ -271,26 +282,28 @@ export async function createManualAttendance(
     sync_error: null,
   };
 
-  await db.runAsync(
-    `INSERT INTO attendance (
-      id, user_id, attendance_date, session_number, check_in, check_out,
-      status, notes, is_manual, created_at, updated_at, sync_status, sync_error, deleted_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 'pending', NULL, NULL)`,
-    [
-      record.id,
-      record.user_id,
-      record.attendance_date,
-      record.session_number,
-      record.check_in,
-      record.check_out,
-      record.status,
-      record.notes,
-      record.created_at,
-      record.updated_at,
-    ]
-  );
+  await db.withTransactionAsync(async () => {
+    await db.runAsync(
+      `INSERT INTO attendance (
+        id, user_id, attendance_date, session_number, check_in, check_out,
+        status, notes, is_manual, created_at, updated_at, sync_status, sync_error, deleted_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 'pending', NULL, NULL)`,
+      [
+        record.id,
+        record.user_id,
+        record.attendance_date,
+        record.session_number,
+        record.check_in,
+        record.check_out,
+        record.status,
+        record.notes,
+        record.created_at,
+        record.updated_at,
+      ]
+    );
 
-  await enqueueSyncItem('attendance', record.id, 'upsert', record);
+    await enqueueSyncItem(userId, 'attendance', record.id, 'upsert', record, db);
+  });
   synchronizeAll(userId).catch(() => {});
 
   return { record, error: null };
@@ -339,24 +352,26 @@ export async function updateAttendanceRecord(
     sync_error: null,
   };
 
-  await db.runAsync(
-    `UPDATE attendance
-     SET attendance_date = ?, check_in = ?, check_out = ?, status = ?, notes = ?,
-         updated_at = ?, sync_status = 'pending', sync_error = NULL
-     WHERE id = ? AND user_id = ?`,
-    [
-      updated.attendance_date,
-      updated.check_in,
-      updated.check_out,
-      updated.status,
-      updated.notes,
-      updated.updated_at,
-      updated.id,
-      userId,
-    ]
-  );
+  await db.withTransactionAsync(async () => {
+    await db.runAsync(
+      `UPDATE attendance
+       SET attendance_date = ?, check_in = ?, check_out = ?, status = ?, notes = ?,
+           updated_at = ?, sync_status = 'pending', sync_error = NULL
+       WHERE id = ? AND user_id = ?`,
+      [
+        updated.attendance_date,
+        updated.check_in,
+        updated.check_out,
+        updated.status,
+        updated.notes,
+        updated.updated_at,
+        updated.id,
+        userId,
+      ]
+    );
 
-  await enqueueSyncItem('attendance', updated.id, 'upsert', updated);
+    await enqueueSyncItem(userId, 'attendance', updated.id, 'upsert', updated, db);
+  });
   synchronizeAll(userId).catch(() => {});
 
   return { record: updated, error: null };
@@ -369,14 +384,16 @@ export async function deleteAttendanceRecord(
   const db = await getDatabase();
   const nowIso = new Date().toISOString();
 
-  await db.runAsync(
-    `UPDATE attendance
-     SET deleted_at = ?, updated_at = ?, sync_status = 'pending'
-     WHERE id = ? AND user_id = ?`,
-    [nowIso, nowIso, id, userId]
-  );
+  await db.withTransactionAsync(async () => {
+    await db.runAsync(
+      `UPDATE attendance
+       SET deleted_at = ?, updated_at = ?, sync_status = 'pending'
+       WHERE id = ? AND user_id = ?`,
+      [nowIso, nowIso, id, userId]
+    );
 
-  await enqueueSyncItem('attendance', id, 'delete', { id, user_id: userId });
+    await enqueueSyncItem(userId, 'attendance', id, 'delete', { id, user_id: userId }, db);
+  });
   synchronizeAll(userId).catch(() => {});
 
   return { error: null };
@@ -410,16 +427,18 @@ export async function addHoliday(
     sync_status: 'pending',
   };
 
-  await db.runAsync(
-    `INSERT INTO holidays (id, user_id, holiday_date, title, created_at, sync_status)
-     VALUES (?, ?, ?, ?, ?, 'pending')
-     ON CONFLICT(user_id, holiday_date) DO UPDATE SET
-       title = excluded.title,
-       sync_status = 'pending'`,
-    [holiday.id, holiday.user_id, holiday.holiday_date, holiday.title, holiday.created_at]
-  );
+  await db.withTransactionAsync(async () => {
+    await db.runAsync(
+      `INSERT INTO holidays (id, user_id, holiday_date, title, created_at, sync_status)
+       VALUES (?, ?, ?, ?, ?, 'pending')
+       ON CONFLICT(user_id, holiday_date) DO UPDATE SET
+         title = excluded.title,
+         sync_status = 'pending'`,
+      [holiday.id, holiday.user_id, holiday.holiday_date, holiday.title, holiday.created_at]
+    );
 
-  await enqueueSyncItem('holiday', holiday.id, 'upsert', holiday);
+    await enqueueSyncItem(userId, 'holiday', holiday.id, 'upsert', holiday, db);
+  });
   synchronizeAll(userId).catch(() => {});
 
   return { holiday, error: null };
@@ -430,8 +449,10 @@ export async function deleteHoliday(
   id: string
 ): Promise<void> {
   const db = await getDatabase();
-  await db.runAsync('DELETE FROM holidays WHERE id = ? AND user_id = ?', [id, userId]);
-  await enqueueSyncItem('holiday', id, 'delete', { id, user_id: userId });
+  await db.withTransactionAsync(async () => {
+    await db.runAsync('DELETE FROM holidays WHERE id = ? AND user_id = ?', [id, userId]);
+    await enqueueSyncItem(userId, 'holiday', id, 'delete', { id, user_id: userId }, db);
+  });
   synchronizeAll(userId).catch(() => {});
 }
 

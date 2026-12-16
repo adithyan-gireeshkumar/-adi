@@ -27,6 +27,54 @@ export function toDateStringInTimezone(
 }
 
 /**
+ * Converts a YYYY-MM-DD date string and HH:MM time string in a specific IANA timezone
+ * into a UTC ISO string.
+ */
+export function zonedDateTimeToUtcIso(
+  dateStr: string,
+  hhmm: string,
+  timezone: string = DEFAULT_TIMEZONE
+): string | null {
+  const trimmed = hhmm.trim();
+  if (!trimmed || !/^\d{2}:\d{2}$/.test(trimmed)) return null;
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const [hh, mm] = trimmed.split(':').map(Number);
+  if (!y || !m || !d || hh > 23 || mm > 59) return null;
+
+  // Start with a UTC guess
+  const utcGuess = new Date(Date.UTC(y, m - 1, d, hh, mm, 0, 0));
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: timezone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).formatToParts(utcGuess);
+
+    const p = (type: string) =>
+      Number(parts.find((x) => x.type === type)?.value ?? 0);
+    const tzHour = p('hour') === 24 ? 0 : p('hour');
+    const tzAsUtc = Date.UTC(
+      p('year'),
+      p('month') - 1,
+      p('day'),
+      tzHour,
+      p('minute'),
+      p('second')
+    );
+
+    const offsetMs = tzAsUtc - utcGuess.getTime();
+    return new Date(utcGuess.getTime() - offsetMs).toISOString();
+  } catch {
+    return utcGuess.toISOString();
+  }
+}
+
+/**
  * Formats an ISO UTC timestamp into a localized time string (e.g. "09:30 AM").
  */
 export function formatTimeInTimezone(

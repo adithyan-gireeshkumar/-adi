@@ -1,3 +1,4 @@
+import type { SQLiteDatabase } from 'expo-sqlite';
 import { isOnline } from '../lib/network';
 import { getDatabase } from '../lib/sqlite';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
@@ -15,25 +16,28 @@ export interface SyncSummary {
 let isSyncing = false;
 
 export async function enqueueSyncItem(
+  userId: string,
   entityType: SyncQueueItem['entity_type'],
   entityId: string,
   operation: SyncQueueItem['operation'],
-  payload: unknown
+  payload: unknown,
+  dbOverride?: SQLiteDatabase
 ): Promise<void> {
-  const db = await getDatabase();
+  const db = dbOverride ?? (await getDatabase());
   const now = new Date().toISOString();
 
-  // Deduplicate pending queue items for the same entity
+  // Deduplicate pending queue items for the same user + entity
   await db.runAsync(
-    'DELETE FROM sync_queue WHERE entity_type = ? AND entity_id = ?',
-    [entityType, entityId]
+    'DELETE FROM sync_queue WHERE user_id = ? AND entity_type = ? AND entity_id = ?',
+    [userId, entityType, entityId]
   );
 
   await db.runAsync(
-    `INSERT INTO sync_queue (id, entity_type, entity_id, operation, payload, retry_count, last_error, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, 0, NULL, ?, ?)`,
+    `INSERT INTO sync_queue (id, user_id, entity_type, entity_id, operation, payload, retry_count, last_error, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)`,
     [
       generateUUID(),
+      userId,
       entityType,
       entityId,
       operation,
@@ -44,18 +48,20 @@ export async function enqueueSyncItem(
   );
 }
 
-export async function getPendingSyncCount(): Promise<number> {
+export async function getPendingSyncCount(userId: string): Promise<number> {
   const db = await getDatabase();
   const row = await db.getFirstAsync<{ count: number }>(
-    'SELECT COUNT(*) as count FROM sync_queue'
+    'SELECT COUNT(*) as count FROM sync_queue WHERE user_id = ?',
+    [userId]
   );
   return row?.count ?? 0;
 }
 
-export async function getFailedSyncCount(): Promise<number> {
+export async function getFailedSyncCount(userId: string): Promise<number> {
   const db = await getDatabase();
   const row = await db.getFirstAsync<{ count: number }>(
-    "SELECT COUNT(*) as count FROM attendance WHERE sync_status = 'sync_failed' AND deleted_at IS NULL"
+    "SELECT COUNT(*) as count FROM attendance WHERE user_id = ? AND sync_status = 'sync_failed' AND deleted_at IS NULL",
+    [userId]
   );
   return row?.count ?? 0;
 }
@@ -104,7 +110,8 @@ export async function synchronizeAll(userId: string): Promise<SyncSummary> {
   try {
     const db = await getDatabase();
     const queueItems = await db.getAllAsync<SyncQueueItem>(
-      'SELECT * FROM sync_queue ORDER BY created_at ASC'
+      'SELECT * FROM sync_queue WHERE user_id = ? ORDER BY created_at ASC',
+      [userId]
     );
 
     for (const item of queueItems) {
@@ -207,14 +214,28 @@ export async function synchronizeAll(userId: string): Promise<SyncSummary> {
       }
     }
 
-    // Pull latest attendance from Supabase
-    const { data: remoteAttendance, error: pullError } = await supabase
-      .from('attendance')
-      .select('*')
-      .eq('user_id', userId)
-      .order('attendance_date', { ascending: false });
+    const pullErrors: string[] = [];
+    const PAGE_SIZE = 500;
+    let from = 0;
 
-    if (!pullError && remoteAttendance) {
+    // Pull latest attendance from Supabase with pagination
+    while (true) {
+      const { data: remoteAttendance, error: pullError } = await supabase
+        .from('attendance')
+        .select('*')
+        .eq('user_id', userId)
+        .order('attendance_date', { ascending: false })
+        .range(from, from + PAGE_SIZE - 1);
+
+      if (pullError) {
+        pullErrors.push(`Attendance pull failed: ${pullError.message}`);
+        break;
+      }
+
+      if (!remoteAttendance || remoteAttendance.length === 0) {
+        break;
+      }
+
       for (const remote of remoteAttendance) {
         const local = await db.getFirstAsync<{
           updated_at: string;
@@ -266,15 +287,22 @@ export async function synchronizeAll(userId: string): Promise<SyncSummary> {
           pulled++;
         }
       }
+
+      if (remoteAttendance.length < PAGE_SIZE) {
+        break;
+      }
+      from += PAGE_SIZE;
     }
 
     // Pull latest holidays
-    const { data: remoteHolidays } = await supabase
+    const { data: remoteHolidays, error: holidayPullError } = await supabase
       .from('holidays')
       .select('*')
       .eq('user_id', userId);
 
-    if (remoteHolidays) {
+    if (holidayPullError) {
+      pullErrors.push(`Holidays pull failed: ${holidayPullError.message}`);
+    } else if (remoteHolidays) {
       for (const h of remoteHolidays) {
         await db.runAsync(
           `INSERT INTO holidays (id, user_id, holiday_date, title, created_at, sync_status)
@@ -292,8 +320,8 @@ export async function synchronizeAll(userId: string): Promise<SyncSummary> {
       pushed,
       pulled,
       failed,
-      lastSyncedAt: new Date().toISOString(),
-      error: null,
+      lastSyncedAt: pullErrors.length === 0 ? new Date().toISOString() : null,
+      error: pullErrors.length > 0 ? pullErrors.join('; ') : null,
     };
   } catch (err: any) {
     return {

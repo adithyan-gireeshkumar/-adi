@@ -30,6 +30,15 @@ interface DailySummary {
   durationMinutes: number;
 }
 
+const STATUS_PRIORITY: Record<AttendanceRecord['status'], number> = {
+  holiday: 6,
+  present: 5,
+  late: 4,
+  half_day: 3,
+  leave: 2,
+  absent: 1,
+};
+
 function aggregateByDate(records: AttendanceRecord[]): Map<string, DailySummary> {
   const map = new Map<string, DailySummary>();
 
@@ -44,8 +53,7 @@ function aggregateByDate(records: AttendanceRecord[]): Map<string, DailySummary>
       });
     } else {
       existing.durationMinutes += mins;
-      // If any session is present/late, prefer that over absent
-      if (r.status === 'present' || r.status === 'late') {
+      if (STATUS_PRIORITY[r.status] > STATUS_PRIORITY[existing.status]) {
         existing.status = r.status;
       }
     }
@@ -123,11 +131,13 @@ export function calculateOverallStatistics(
   }
 
   // Count additional holidays from holidays table in range that had no attendance record
-  if (startDate) {
-    for (const hDate of holidayDates) {
-      if (hDate >= startDate && hDate <= effectiveEnd && !dailyMap.has(hDate)) {
-        totalHolidays++;
-      }
+  for (const hDate of holidayDates) {
+    if (
+      (!startDate || hDate >= startDate) &&
+      hDate <= effectiveEnd &&
+      !dailyMap.has(hDate)
+    ) {
+      totalHolidays++;
     }
   }
 
