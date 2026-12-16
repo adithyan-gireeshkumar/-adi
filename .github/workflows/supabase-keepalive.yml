@@ -1,0 +1,53 @@
+name: Supabase Keep-Alive
+
+on:
+  schedule:
+    # Runs once every 24 hours at 03:00 UTC
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Supabase health_checks
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          SUPABASE_KEEPALIVE_EMAIL: ${{ secrets.SUPABASE_KEEPALIVE_EMAIL }}
+          SUPABASE_KEEPALIVE_PASSWORD: ${{ secrets.SUPABASE_KEEPALIVE_PASSWORD }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "::error::Missing SUPABASE_URL or SUPABASE_ANON_KEY secret."
+            exit 1
+          fi
+
+          if [ -z "$SUPABASE_KEEPALIVE_EMAIL" ] || [ -z "$SUPABASE_KEEPALIVE_PASSWORD" ]; then
+            echo "::error::Missing SUPABASE_KEEPALIVE_EMAIL or SUPABASE_KEEPALIVE_PASSWORD secret."
+            exit 1
+          fi
+
+          # Sign in as dedicated keep-alive user (with retries for transient network errors)
+          AUTH_RESPONSE=$(curl -sS --retry 3 --retry-delay 5 --fail-with-body \
+            -X POST "${SUPABASE_URL}/auth/v1/token?grant_type=password" \
+            -H "apikey: ${SUPABASE_ANON_KEY}" \
+            -H "Content-Type: application/json" \
+            -d "{\"email\":\"${SUPABASE_KEEPALIVE_EMAIL}\",\"password\":\"${SUPABASE_KEEPALIVE_PASSWORD}\"}")
+
+          ACCESS_TOKEN=$(echo "$AUTH_RESPONSE" | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); process.stdout.write(d.access_token || '');")
+
+          if [ -z "$ACCESS_TOKEN" ]; then
+            echo "::error::Failed to obtain access token from Supabase Auth."
+            exit 1
+          fi
+
+          # Insert a health_check row (never touches attendance, profiles, or holidays)
+          curl -sS --retry 3 --retry-delay 5 --fail-with-body \
+            -X POST "${SUPABASE_URL}/rest/v1/health_checks" \
+            -H "apikey: ${SUPABASE_ANON_KEY}" \
+            -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -H "Prefer: return=minimal" \
+            -d '{"source":"github-actions"}'
+
+          echo "Supabase keep-alive health check succeeded at $(date -u +"%Y-%m-%dT%H:%M:%SZ")"

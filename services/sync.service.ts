@@ -1,0 +1,309 @@
+import { isOnline } from '../lib/network';
+import { getDatabase } from '../lib/sqlite';
+import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { AttendanceRecord, HolidayRecord, SyncQueueItem } from '../types';
+import { generateUUID } from '../utils/uuid';
+
+export interface SyncSummary {
+  pushed: number;
+  pulled: number;
+  failed: number;
+  lastSyncedAt: string | null;
+  error: string | null;
+}
+
+let isSyncing = false;
+
+export async function enqueueSyncItem(
+  entityType: SyncQueueItem['entity_type'],
+  entityId: string,
+  operation: SyncQueueItem['operation'],
+  payload: unknown
+): Promise<void> {
+  const db = await getDatabase();
+  const now = new Date().toISOString();
+
+  // Deduplicate pending queue items for the same entity
+  await db.runAsync(
+    'DELETE FROM sync_queue WHERE entity_type = ? AND entity_id = ?',
+    [entityType, entityId]
+  );
+
+  await db.runAsync(
+    `INSERT INTO sync_queue (id, entity_type, entity_id, operation, payload, retry_count, last_error, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, 0, NULL, ?, ?)`,
+    [
+      generateUUID(),
+      entityType,
+      entityId,
+      operation,
+      JSON.stringify(payload),
+      now,
+      now,
+    ]
+  );
+}
+
+export async function getPendingSyncCount(): Promise<number> {
+  const db = await getDatabase();
+  const row = await db.getFirstAsync<{ count: number }>(
+    'SELECT COUNT(*) as count FROM sync_queue'
+  );
+  return row?.count ?? 0;
+}
+
+export async function getFailedSyncCount(): Promise<number> {
+  const db = await getDatabase();
+  const row = await db.getFirstAsync<{ count: number }>(
+    "SELECT COUNT(*) as count FROM attendance WHERE sync_status = 'sync_failed' AND deleted_at IS NULL"
+  );
+  return row?.count ?? 0;
+}
+
+/**
+ * Synchronizes pending local changes to Supabase and pulls newer remote records.
+ * Uses updated_at conflict resolution: newer timestamp wins.
+ */
+export async function synchronizeAll(userId: string): Promise<SyncSummary> {
+  if (isSyncing) {
+    return {
+      pushed: 0,
+      pulled: 0,
+      failed: 0,
+      lastSyncedAt: null,
+      error: 'Sync already in progress',
+    };
+  }
+
+  if (!isSupabaseConfigured) {
+    return {
+      pushed: 0,
+      pulled: 0,
+      failed: 0,
+      lastSyncedAt: null,
+      error: 'Supabase is not configured',
+    };
+  }
+
+  const online = await isOnline();
+  if (!online) {
+    return {
+      pushed: 0,
+      pulled: 0,
+      failed: 0,
+      lastSyncedAt: null,
+      error: 'Device is offline',
+    };
+  }
+
+  isSyncing = true;
+  let pushed = 0;
+  let pulled = 0;
+  let failed = 0;
+
+  try {
+    const db = await getDatabase();
+    const queueItems = await db.getAllAsync<SyncQueueItem>(
+      'SELECT * FROM sync_queue ORDER BY created_at ASC'
+    );
+
+    for (const item of queueItems) {
+      try {
+        if (item.entity_type === 'attendance') {
+          if (item.operation === 'delete') {
+            const { error } = await supabase
+              .from('attendance')
+              .delete()
+              .eq('id', item.entity_id)
+              .eq('user_id', userId);
+
+            if (error) throw error;
+            await db.runAsync('DELETE FROM attendance WHERE id = ?', [item.entity_id]);
+          } else {
+            const record = JSON.parse(item.payload) as AttendanceRecord;
+
+            // Check remote updated_at for conflict resolution
+            const { data: remote } = await supabase
+              .from('attendance')
+              .select('id, updated_at')
+              .eq('id', record.id)
+              .maybeSingle();
+
+            if (
+              remote &&
+              new Date(remote.updated_at).getTime() >
+                new Date(record.updated_at).getTime()
+            ) {
+              // Remote is newer; skip overwriting remote, will be pulled below
+            } else {
+              const { error } = await supabase.from('attendance').upsert(
+                {
+                  id: record.id,
+                  user_id: record.user_id,
+                  attendance_date: record.attendance_date,
+                  session_number: record.session_number,
+                  check_in: record.check_in,
+                  check_out: record.check_out,
+                  status: record.status,
+                  notes: record.notes,
+                  is_manual: record.is_manual,
+                  created_at: record.created_at,
+                  updated_at: record.updated_at,
+                },
+                { onConflict: 'id' }
+              );
+              if (error) throw error;
+            }
+
+            await db.runAsync(
+              "UPDATE attendance SET sync_status = 'synced', sync_error = NULL WHERE id = ?",
+              [record.id]
+            );
+          }
+        } else if (item.entity_type === 'holiday') {
+          if (item.operation === 'delete') {
+            const { error } = await supabase
+              .from('holidays')
+              .delete()
+              .eq('id', item.entity_id)
+              .eq('user_id', userId);
+            if (error) throw error;
+            await db.runAsync('DELETE FROM holidays WHERE id = ?', [item.entity_id]);
+          } else {
+            const holiday = JSON.parse(item.payload) as HolidayRecord;
+            const { error } = await supabase.from('holidays').upsert(
+              {
+                id: holiday.id,
+                user_id: holiday.user_id,
+                holiday_date: holiday.holiday_date,
+                title: holiday.title,
+                created_at: holiday.created_at,
+              },
+              { onConflict: 'id' }
+            );
+            if (error) throw error;
+            await db.runAsync(
+              "UPDATE holidays SET sync_status = 'synced' WHERE id = ?",
+              [holiday.id]
+            );
+          }
+        }
+
+        await db.runAsync('DELETE FROM sync_queue WHERE id = ?', [item.id]);
+        pushed++;
+      } catch (err: any) {
+        failed++;
+        const msg = err?.message ?? 'Unknown sync error';
+        await db.runAsync(
+          'UPDATE sync_queue SET retry_count = retry_count + 1, last_error = ?, updated_at = ? WHERE id = ?',
+          [msg, new Date().toISOString(), item.id]
+        );
+        if (item.entity_type === 'attendance') {
+          await db.runAsync(
+            "UPDATE attendance SET sync_status = 'sync_failed', sync_error = ? WHERE id = ?",
+            [msg, item.entity_id]
+          );
+        }
+      }
+    }
+
+    // Pull latest attendance from Supabase
+    const { data: remoteAttendance, error: pullError } = await supabase
+      .from('attendance')
+      .select('*')
+      .eq('user_id', userId)
+      .order('attendance_date', { ascending: false });
+
+    if (!pullError && remoteAttendance) {
+      for (const remote of remoteAttendance) {
+        const local = await db.getFirstAsync<{
+          updated_at: string;
+          sync_status: string;
+          deleted_at: string | null;
+        }>('SELECT updated_at, sync_status, deleted_at FROM attendance WHERE id = ?', [
+          remote.id,
+        ]);
+
+        if (local?.deleted_at) continue;
+
+        const shouldUpdate =
+          !local ||
+          (local.sync_status === 'synced' &&
+            new Date(remote.updated_at).getTime() >=
+              new Date(local.updated_at).getTime());
+
+        if (shouldUpdate) {
+          await db.runAsync(
+            `INSERT INTO attendance (
+              id, user_id, attendance_date, session_number, check_in, check_out,
+              status, notes, is_manual, created_at, updated_at, sync_status, sync_error, deleted_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'synced', NULL, NULL)
+            ON CONFLICT(id) DO UPDATE SET
+              attendance_date = excluded.attendance_date,
+              session_number = excluded.session_number,
+              check_in = excluded.check_in,
+              check_out = excluded.check_out,
+              status = excluded.status,
+              notes = excluded.notes,
+              is_manual = excluded.is_manual,
+              updated_at = excluded.updated_at,
+              sync_status = 'synced',
+              sync_error = NULL`,
+            [
+              remote.id,
+              remote.user_id,
+              remote.attendance_date,
+              remote.session_number,
+              remote.check_in,
+              remote.check_out,
+              remote.status,
+              remote.notes,
+              remote.is_manual ? 1 : 0,
+              remote.created_at,
+              remote.updated_at,
+            ]
+          );
+          pulled++;
+        }
+      }
+    }
+
+    // Pull latest holidays
+    const { data: remoteHolidays } = await supabase
+      .from('holidays')
+      .select('*')
+      .eq('user_id', userId);
+
+    if (remoteHolidays) {
+      for (const h of remoteHolidays) {
+        await db.runAsync(
+          `INSERT INTO holidays (id, user_id, holiday_date, title, created_at, sync_status)
+           VALUES (?, ?, ?, ?, ?, 'synced')
+           ON CONFLICT(id) DO UPDATE SET
+             holiday_date = excluded.holiday_date,
+             title = excluded.title,
+             sync_status = 'synced'`,
+          [h.id, h.user_id, h.holiday_date, h.title, h.created_at]
+        );
+      }
+    }
+
+    return {
+      pushed,
+      pulled,
+      failed,
+      lastSyncedAt: new Date().toISOString(),
+      error: null,
+    };
+  } catch (err: any) {
+    return {
+      pushed,
+      pulled,
+      failed,
+      lastSyncedAt: null,
+      error: err?.message ?? 'Sync failed',
+    };
+  } finally {
+    isSyncing = false;
+  }
+}
