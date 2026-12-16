@@ -194,6 +194,31 @@ export async function synchronizeAll(userId: string): Promise<SyncSummary> {
               [holiday.id]
             );
           }
+        } else if (item.entity_type === 'subject_attendance') {
+          const record = JSON.parse(item.payload) as {
+            id: string;
+            user_id: string;
+            attendance_date: string;
+            period: number;
+            subject_code: string;
+            status: 'present' | 'absent' | 'leave';
+            created_at: string;
+            updated_at: string;
+          };
+          const { error } = await supabase.from('subject_attendance').upsert(
+            {
+              id: record.id,
+              user_id: userId,
+              attendance_date: record.attendance_date,
+              period: record.period,
+              subject_code: record.subject_code,
+              status: record.status,
+              created_at: record.created_at,
+              updated_at: record.updated_at,
+            },
+            { onConflict: 'user_id,attendance_date,period' }
+          );
+          if (error) throw error;
         }
 
         await db.runAsync('DELETE FROM sync_queue WHERE id = ?', [item.id]);
@@ -313,6 +338,44 @@ export async function synchronizeAll(userId: string): Promise<SyncSummary> {
              sync_status = 'synced'`,
           [h.id, h.user_id, h.holiday_date, h.title, h.created_at]
         );
+      }
+    }
+
+    // Pull subject marks while preserving any local edits still waiting to sync.
+    const { data: remoteSubjectAttendance, error: subjectPullError } = await supabase
+      .from('subject_attendance')
+      .select('*')
+      .eq('user_id', userId);
+
+    if (subjectPullError) {
+      pullErrors.push(`Subject attendance pull failed: ${subjectPullError.message}`);
+    } else if (remoteSubjectAttendance) {
+      for (const remote of remoteSubjectAttendance) {
+        const local = await db.getFirstAsync<{ updated_at: string }>(
+          `SELECT updated_at FROM subject_attendance
+           WHERE user_id = ? AND attendance_date = ? AND period = ?`,
+          [userId, remote.attendance_date, remote.period]
+        );
+        const hasPendingEdit = await db.getFirstAsync<{ id: string }>(
+          `SELECT id FROM sync_queue
+           WHERE user_id = ? AND entity_type = 'subject_attendance' AND entity_id = ?`,
+          [userId, `${remote.attendance_date}:${remote.period}`]
+        );
+        if (hasPendingEdit) continue;
+        if (!local || new Date(remote.updated_at).getTime() >= new Date(local.updated_at).getTime()) {
+          await db.runAsync(
+            `INSERT INTO subject_attendance (
+              id, user_id, attendance_date, period, subject_code, status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(user_id, attendance_date, period) DO UPDATE SET
+              subject_code = excluded.subject_code,
+              status = excluded.status,
+              updated_at = excluded.updated_at`,
+            [remote.id, remote.user_id, remote.attendance_date, remote.period,
+              remote.subject_code, remote.status, remote.created_at, remote.updated_at]
+          );
+          pulled++;
+        }
       }
     }
 

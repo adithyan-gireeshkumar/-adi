@@ -90,6 +90,21 @@ export async function getDatabase(): Promise<SQLite.SQLiteDatabase> {
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS subject_attendance (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        attendance_date TEXT NOT NULL,
+        period INTEGER NOT NULL,
+        subject_code TEXT NOT NULL,
+        status TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (user_id, attendance_date, period)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_local_subject_attendance_user_date
+        ON subject_attendance (user_id, attendance_date DESC);
     `);
 
     dbInstance = db;

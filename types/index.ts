@@ -49,7 +49,7 @@ export interface HolidayRecord {
 export interface SyncQueueItem {
   id: string;
   user_id: string;
-  entity_type: 'attendance' | 'holiday' | 'profile';
+  entity_type: 'attendance' | 'holiday' | 'profile' | 'subject_attendance';
   entity_id: string;
   operation: 'upsert' | 'delete';
   payload: string; // JSON stringified

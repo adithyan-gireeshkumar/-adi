@@ -2,6 +2,7 @@ import React from 'react';
 import { Tabs } from 'expo-router';
 import {
   BarChart3,
+  BookOpen,
   CalendarDays,
   ClipboardList,
   LayoutDashboard,
@@ -45,6 +46,15 @@ export default function TabsLayout() {
           title: 'Attendance',
           tabBarIcon: ({ color, size }) => (
             <ClipboardList size={size} color={color} />
+          ),
+        }}
+      />
+      <Tabs.Screen
+        name="timetable"
+        options={{
+          title: 'Subjects',
+          tabBarIcon: ({ color, size }) => (
+            <BookOpen size={size} color={color} />
           ),
         }}
       />
